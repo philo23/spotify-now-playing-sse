@@ -14,7 +14,7 @@ function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     appUrl: 'http://127.0.0.1:3000/',
     redirectUri: 'http://127.0.0.1:3000/return',
     trustProxy: false,
-    sseAllowOrigin: '*',
+    sseAllowOrigins: '*',
     exposePausedPlayback: false,
     hideExplicit: false,
     stateCookieSecure: false,

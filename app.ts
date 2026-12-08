@@ -104,17 +104,25 @@ export function createApp({
     }
 
     const origin = context.req.header('Origin');
+    const allowedOrigins = config.sseAllowOrigins;
 
-    if (
-      origin &&
-      config.sseAllowOrigin !== '*' &&
-      origin !== config.sseAllowOrigin
-    ) {
-      return context.html('Invalid Origin', 403);
+    if (allowedOrigins === '*') {
+      context.header('Access-Control-Allow-Origin', '*');
+    } else {
+      context.header('Vary', 'Origin', { append: true });
+
+      if (origin && !allowedOrigins.includes(origin)) {
+        return context.html('Invalid Origin', 403);
+      }
+
+      const allowedOrigin =
+        origin || (allowedOrigins.length === 1 ? allowedOrigins[0] : undefined);
+      if (allowedOrigin) {
+        context.header('Access-Control-Allow-Origin', allowedOrigin);
+      }
     }
 
     context.header('Cache-Control', 'no-cache');
-    context.header('Access-Control-Allow-Origin', config.sseAllowOrigin);
     context.header('Connection', 'keep-alive');
 
     const streamConnectionId = lastStreamConnectionId++;

@@ -14,7 +14,7 @@ function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     appUrl: 'http://127.0.0.1:3000/',
     redirectUri: 'http://127.0.0.1:3000/return',
     trustProxy: false,
-    sseAllowOrigin: '*',
+    sseAllowOrigins: '*',
     exposePausedPlayback: false,
     hideExplicit: false,
     stateCookieSecure: false,
@@ -351,8 +351,9 @@ describe('Hono app', () => {
   });
 
   it('validates SSE Accept and Origin headers', async () => {
+    const allowedOrigin = 'https://allowed.example';
     const config = makeConfig({
-      sseAllowOrigin: 'https://allowed.example',
+      sseAllowOrigins: [allowedOrigin],
     });
     const app = makeApp(config, makeService({ config }));
 
@@ -368,6 +369,55 @@ describe('Hono app', () => {
     });
     assert.equal(invalidOrigin.status, 403);
     assert.equal(await invalidOrigin.text(), 'Invalid Origin');
+
+    const requestHeaders: Record<string, string>[] = [
+      { Accept: 'text/event-stream' },
+      { Accept: 'text/event-stream', Origin: allowedOrigin },
+    ];
+    for (const headers of requestHeaders) {
+      const response = await app.request('/activity', { headers });
+      await response.body?.cancel();
+      assert.equal(response.status, 200);
+      assert.equal(
+        response.headers.get('access-control-allow-origin'),
+        allowedOrigin,
+      );
+    }
+  });
+
+  it('returns the matching CORS origin for each allowed SSE client', async () => {
+    const origins = ['https://first.example', 'https://second.example'];
+    const config = makeConfig({ sseAllowOrigins: origins });
+    const app = makeApp(config, makeService({ config }));
+
+    for (const origin of origins) {
+      const response = await app.request('/activity', {
+        headers: { Accept: 'text/event-stream', Origin: origin },
+      });
+      await response.body?.cancel();
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get('access-control-allow-origin'), origin);
+      assert.equal(response.headers.get('vary'), 'Origin');
+    }
+
+    const denied = await app.request('/activity', {
+      headers: {
+        Accept: 'text/event-stream',
+        Origin: 'https://denied.example',
+      },
+    });
+    await denied.body?.cancel();
+    assert.equal(denied.status, 403);
+    assert.equal(denied.headers.get('access-control-allow-origin'), null);
+    assert.equal(denied.headers.get('vary'), 'Origin');
+
+    const noOrigin = await app.request('/activity', {
+      headers: { Accept: 'text/event-stream' },
+    });
+    await noOrigin.body?.cancel();
+    assert.equal(noOrigin.status, 200);
+    assert.equal(noOrigin.headers.get('access-control-allow-origin'), null);
+    assert.equal(noOrigin.headers.get('vary'), 'Origin');
   });
 
   it('streams a fresh snapshot and cleans up an aborted client', async () => {

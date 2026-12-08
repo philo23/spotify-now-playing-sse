@@ -9,7 +9,9 @@ The main settings are:
 - `PUBLIC_URL`: Base public URL for the app. Defaults to `http://127.0.0.1:${PORT}/`.
 - `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET`: required.
 - `STORED_SETTINGS_FILE`: required path to the JSON file where settings are stored.
-- `SSE_ALLOW_ORIGIN`: `Access-Control-Allow-Origin` value for `/activity`. Defaults to `*`.
+- `SSE_ALLOW_ORIGIN`: Allowed origins for `/activity`. Use one origin or a
+  comma-separated list, such as `SSE_ALLOW_ORIGIN=https://example.com,https://www.example.com`.
+  Spaces around commas are optional. Use `*` on its own to allow any origin, which is the default.
 - `STATE_COOKIE_SECURE`: optional override for the OAuth state cookie. If omitted, it follows the `PUBLIC_URL` scheme.
 - `TRUST_PROXY`: optional proxy addresses or named ranges to trust when resolving
   the client IP written to connection logs. Boolean values are also supported.

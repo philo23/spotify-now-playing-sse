@@ -1,5 +1,4 @@
 const DEFAULT_PORT = 3000;
-const DEFAULT_SSE_ALLOW_ORIGIN = '*';
 export const STATE_COOKIE_NAME = 'spotify_auth_state';
 
 export interface AppConfig {
@@ -8,7 +7,7 @@ export interface AppConfig {
   appUrl: string;
   redirectUri: string;
   trustProxy: string | boolean;
-  sseAllowOrigin: string;
+  sseAllowOrigins: '*' | readonly string[];
   exposePausedPlayback: boolean;
   hideExplicit: boolean;
   stateCookieSecure: boolean;
@@ -31,7 +30,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     appUrl,
     redirectUri: new URL('return', appUrl).toString(),
     trustProxy: parseTrustProxy(env.TRUST_PROXY ?? env.EXPRESS_TRUST_PROXY),
-    sseAllowOrigin: parseOrigin(env.SSE_ALLOW_ORIGIN, DEFAULT_SSE_ALLOW_ORIGIN),
+    sseAllowOrigins: parseOrigins(env.SSE_ALLOW_ORIGIN),
     exposePausedPlayback: parseBoolean(env.EXPOSE_PAUSED_PLAYBACK, false),
     hideExplicit: parseBoolean(env.HIDE_EXPLICIT, false),
     stateCookieSecure,
@@ -116,16 +115,22 @@ function parseTrustProxy(value: string | undefined): string | boolean {
   return value;
 }
 
-function parseOrigin(value: string | undefined, defaultValue: string): string {
-  const rawValue = value?.trim() || defaultValue;
+function parseOrigins(value: string | undefined): AppConfig['sseAllowOrigins'] {
+  const rawValue = value?.trim() || '*';
 
   if (rawValue === '*') {
     return rawValue;
   }
 
-  try {
-    return new URL(rawValue).origin;
-  } catch {
-    throw new Error(`Invalid SSE_ALLOW_ORIGIN: ${rawValue}`);
+  const origins = new Set<string>();
+  for (const entry of rawValue.split(',')) {
+    const trimmed = entry.trim();
+    const origin = URL.parse(trimmed)?.origin;
+    if (!origin || origin === 'null') {
+      throw new Error(`Invalid SSE_ALLOW_ORIGIN: ${JSON.stringify(trimmed)}`);
+    }
+    origins.add(origin);
   }
+
+  return [...origins];
 }
