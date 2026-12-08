@@ -132,8 +132,7 @@ describe('SpotifyActivityService', () => {
       connections: 0,
     });
 
-    const subscription = service.subscribe(() => {});
-    await service.checkActivity();
+    const subscription = await service.subscribe(() => {});
     now += 1_000;
     await service.checkActivity();
     subscription.unsubscribe();
@@ -198,22 +197,19 @@ describe('SpotifyActivityService', () => {
       async storeSettings() {},
     });
 
-    const subscription = service.subscribe((event) => {
+    const subscription = await service.subscribe((event) => {
       events.push(event);
     });
 
-    assert.equal(subscription.cacheIsStale, true);
     assert.equal(service.getStatus().connections, 1);
-
-    await service.checkActivity();
     assert.deepEqual(
-      events.map(({ event }) => event),
+      subscription.initialEvents.map(({ event }) => event),
       ['track', 'state', 'progress'],
     );
-    assert.equal(events[1]?.data, '"playing"');
-    assert.equal(events[2]?.data, '12000');
+    assert.equal(subscription.initialEvents[1]?.data, '"playing"');
+    assert.equal(subscription.initialEvents[2]?.data, '12000');
+    assert.deepEqual(events, []);
 
-    events.length = 0;
     playback = makePlayback({ progress: 13_000 });
     await service.checkActivity();
     assert.deepEqual(events, [{ event: 'progress', data: '13000' }]);
@@ -229,6 +225,51 @@ describe('SpotifyActivityService', () => {
 
     subscription.unsubscribe();
     assert.equal(service.getStatus().connections, 0);
+  });
+
+  it('refreshes a stale cache and returns a full snapshot even when nothing changed', async () => {
+    let now = 10_000;
+    let playbackRequests = 0;
+    const events: ActivityEvent[] = [];
+
+    const service = new SpotifyActivityService({
+      config: makeConfig(),
+      initialSettings: { refreshToken: 'refresh-token' },
+      now: () => now,
+      spotify: unusedSpotifyClient({
+        async fetchRefreshToken() {
+          return {
+            access_token: 'access-token',
+            expires_in: 3_600,
+          };
+        },
+        async currentlyPlaying() {
+          playbackRequests += 1;
+          return makePlayback({ progress: now });
+        },
+      }),
+      async storeSettings() {},
+    });
+
+    // Prime the cache, then let it go stale while nobody is connected.
+    await service.checkActivity(true);
+    now += 60_000;
+
+    const subscription = await service.subscribe((event) => {
+      events.push(event);
+    });
+
+    assert.equal(playbackRequests, 2);
+    assert.deepEqual(subscription.initialEvents, [
+      {
+        event: 'track',
+        data: JSON.stringify(service.getCurrentActivity()?.track),
+      },
+      { event: 'state', data: '"playing"' },
+      { event: 'progress', data: '70000' },
+    ]);
+    assert.deepEqual(events, []);
+    subscription.unsubscribe();
   });
 
   it('filters paused and explicit playback according to config', async () => {
@@ -261,10 +302,12 @@ describe('SpotifyActivityService', () => {
         async storeSettings() {},
       });
 
-      service.subscribe((event) => {
+      const subscription = await service.subscribe((event) => {
         events.push(event);
       });
       await service.checkActivity();
+
+      assert.deepEqual(subscription.initialEvents, []);
 
       assert.equal(service.getCurrentActivity(), null);
       assert.deepEqual(events, []);
@@ -307,12 +350,10 @@ describe('SpotifyActivityService', () => {
       async storeSettings() {},
     });
 
-    service.subscribe((event) => {
+    await service.subscribe((event) => {
       events.push(event);
     });
-    await service.checkActivity();
 
-    events.length = 0;
     shouldFail = true;
     await service.checkActivity();
     assert.deepEqual(
@@ -356,13 +397,19 @@ describe('SpotifyActivityService', () => {
     });
 
     await service.completeAuthorisation('code');
-    service.subscribe(() => {});
 
-    const firstCheck = service.checkActivity();
-    const secondCheck = service.checkActivity();
+    const firstCheck = service.checkActivity(true);
+    const secondCheck = service.checkActivity(true);
+    let secondCheckSettled = false;
+    void secondCheck.then(() => {
+      secondCheckSettled = true;
+    });
 
-    await Promise.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
     assert.equal(playbackRequests, 1);
+    // A concurrent caller waits for the in-flight check instead of returning
+    // before it has finished.
+    assert.equal(secondCheckSettled, false);
     resolvePlayback(makePlayback());
     await Promise.all([firstCheck, secondCheck]);
     assert.equal(playbackRequests, 1);

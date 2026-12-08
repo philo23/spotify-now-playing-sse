@@ -68,7 +68,6 @@ export interface SpotifyClient {
 export type ActivitySubscriber = (event: ActivityEvent) => Promise<void> | void;
 
 export interface ActivitySubscription {
-  cacheIsStale: boolean;
   initialEvents: ActivityEvent[];
   unsubscribe(): void;
 }
@@ -106,7 +105,7 @@ export class SpotifyActivityService {
   private refreshToken: string;
   private currentActivity: Activity | null = null;
   private lastActivityRefreshAt = 0;
-  private isCheckingActivity = false;
+  private activityCheck: Promise<void> | undefined;
   private readonly subscribers = new Set<ActivitySubscriber>();
 
   private isRunning = false;
@@ -166,17 +165,34 @@ export class SpotifyActivityService {
     });
   }
 
-  subscribe(subscriber: ActivitySubscriber): ActivitySubscription {
-    const cacheIsStale = this.isActivityCacheStale();
-    const initialEvents =
-      !cacheIsStale && this.currentActivity
-        ? allActivityEvents(this.currentActivity)
-        : [];
+  /**
+   * Registers a subscriber and returns a full snapshot of the current
+   * activity for it. If the cache is stale (e.g. nobody was connected, so
+   * polling was idle) it is refreshed first, so the snapshot is never built
+   * from outdated data and never omitted just because nothing has changed.
+   */
+  async subscribe(
+    subscriber: ActivitySubscriber,
+  ): Promise<ActivitySubscription> {
+    if (this.isActivityCacheStale()) {
+      await this.checkActivity(true);
+
+      // We may have joined an in-flight, non-forced check that skipped the
+      // Spotify request because there were no subscribers at the time.
+      if (this.isActivityCacheStale()) {
+        await this.checkActivity(true);
+      }
+    }
+
+    // Build the snapshot and register synchronously, so no broadcast can
+    // fall between the two.
+    const initialEvents = this.currentActivity
+      ? allActivityEvents(this.currentActivity)
+      : [];
 
     this.subscribers.add(subscriber);
 
     return {
-      cacheIsStale,
       initialEvents,
       unsubscribe: () => {
         this.subscribers.delete(subscriber);
@@ -184,47 +200,47 @@ export class SpotifyActivityService {
     };
   }
 
-  async checkActivity(force = false): Promise<void> {
-    if (this.isCheckingActivity) {
+  checkActivity(force = false): Promise<void> {
+    // Share an in-flight check rather than overlapping or silently skipping
+    // it, so callers can rely on the check having finished when they resume.
+    this.activityCheck ??= this.runActivityCheck(force).finally(() => {
+      this.activityCheck = undefined;
+    });
+
+    return this.activityCheck;
+  }
+
+  private async runActivityCheck(force: boolean): Promise<void> {
+    try {
+      this.accessToken = await this.getAccessToken();
+    } catch (error) {
+      this.logger.log('Failed to fetch access token', error);
+    }
+
+    if (!this.accessToken) {
       return;
     }
 
-    this.isCheckingActivity = true;
+    if (!force && this.subscribers.size === 0) {
+      return;
+    }
+
+    const previousActivity = this.currentActivity;
 
     try {
-      try {
-        this.accessToken = await this.getAccessToken();
-      } catch (error) {
-        this.logger.log('Failed to fetch access token', error);
-      }
-
-      if (!this.accessToken) {
-        return;
-      }
-
-      if (!force && this.subscribers.size === 0) {
-        return;
-      }
-
-      const previousActivity = this.currentActivity;
-
-      try {
-        const data = await this.spotify.currentlyPlaying({
-          accessToken: this.accessToken,
-        });
-        this.currentActivity = formatActivity(data, this.config);
-        this.lastActivityRefreshAt = this.now();
-      } catch (error) {
-        this.logger.error('Failed to fetch currently playing track', error);
-        this.currentActivity = null;
-      }
-
-      await this.broadcast(
-        changedActivityEvents(previousActivity, this.currentActivity),
-      );
-    } finally {
-      this.isCheckingActivity = false;
+      const data = await this.spotify.currentlyPlaying({
+        accessToken: this.accessToken,
+      });
+      this.currentActivity = formatActivity(data, this.config);
+      this.lastActivityRefreshAt = this.now();
+    } catch (error) {
+      this.logger.error('Failed to fetch currently playing track', error);
+      this.currentActivity = null;
     }
+
+    await this.broadcast(
+      changedActivityEvents(previousActivity, this.currentActivity),
+    );
   }
 
   start(): void {
@@ -272,7 +288,10 @@ export class SpotifyActivityService {
   }
 
   private isActivityCacheStale(): boolean {
-    return this.now() - this.lastActivityRefreshAt > ACTIVITY_CACHE_MAX_AGE_MS;
+    return (
+      this.lastActivityRefreshAt === 0 ||
+      this.now() - this.lastActivityRefreshAt > ACTIVITY_CACHE_MAX_AGE_MS
+    );
   }
 
   private async getAccessToken(): Promise<string> {

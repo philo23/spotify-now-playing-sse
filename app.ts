@@ -153,7 +153,10 @@ export function createApp({
 
       stream.onAbort(closeStream);
 
-      const subscription = service.subscribe((event) => stream.writeSSE(event));
+      // Refreshes a stale cache first, so the snapshot is always complete.
+      const subscription = await service.subscribe((event) =>
+        stream.writeSSE(event),
+      );
 
       const maxAgeTimeout = setTimeout(() => {
         console.log('Activity stream timeout for', streamConnectionId);
@@ -167,10 +170,6 @@ export function createApp({
       try {
         for (const event of subscription.initialEvents) {
           await stream.writeSSE(event);
-        }
-
-        if (subscription.cacheIsStale) {
-          void service.checkActivity(true);
         }
 
         await streamClosed;

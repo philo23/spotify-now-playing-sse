@@ -465,6 +465,48 @@ describe('Hono app', () => {
     await waitFor(() => service.getStatus().connections === 0);
   });
 
+  it('sends a full snapshot when connecting to a stale cache', async () => {
+    const config = makeConfig();
+    let now = 10_000;
+    const service = makeService({
+      config,
+      refreshToken: 'refresh-token',
+      now: () => now,
+      spotify: {
+        async fetchRefreshToken() {
+          return {
+            access_token: 'access-token',
+            expires_in: 3_600,
+          };
+        },
+        async currentlyPlaying() {
+          return makePlayback({ progress: now });
+        },
+      },
+    });
+
+    // Same track still playing, but the cache went stale while idle.
+    await service.checkActivity(true);
+    now += 60_000;
+
+    const response = await makeApp(config, service).request('/activity', {
+      headers: { Accept: 'text/event-stream' },
+    });
+    const reader = assertNonNull(response.body).getReader();
+
+    try {
+      const contents = await readStreamUntil(
+        reader,
+        'event: progress\ndata: 70000\n\n',
+      );
+      assert.match(contents, /event: track\ndata: \{"id":"track-1"/);
+      assert.match(contents, /event: state\ndata: "playing"\n\n/);
+    } finally {
+      await reader.cancel();
+      await waitFor(() => service.getStatus().connections === 0);
+    }
+  });
+
   it('forces a stale refresh and broadcasts null transitions', async () => {
     const config = makeConfig();
     let playback: unknown = makePlayback();
