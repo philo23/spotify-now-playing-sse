@@ -6,7 +6,8 @@
     "start": "node --env-file-if-exists=.env --experimental-strip-types server.ts",
     "dev": "node --env-file-if-exists=.env --watch --experimental-strip-types server.ts",
     "test": "node --experimental-strip-types --test test/*.test.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.build.json"
   },
   "devDependencies": {
     "@types/node": "^25.0.3",

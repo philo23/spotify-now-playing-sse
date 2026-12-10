@@ -5,3 +5,5 @@
 !*.ts
 !public/
 !public/**
+!tsconfig.json
+!tsconfig.build.json
