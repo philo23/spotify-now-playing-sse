@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import {
   SpotifyActivityService,
@@ -109,6 +112,7 @@ function makeApp(
     streamMaxAgeMs?: number;
     streamPingIntervalMs?: number;
     streamMaxPendingWrites?: number;
+    publicDirectory?: string;
   } = {},
 ) {
   return createApp({
@@ -307,6 +311,37 @@ describe('Hono app', () => {
 
     const repeatedReturn = await app.request('/return');
     assert.equal(repeatedReturn.status, 404);
+  });
+
+  it('lets routes take precedence over static files', async () => {
+    const publicDirectory = await mkdtemp(join(tmpdir(), 'snp-public-'));
+
+    try {
+      await writeFile(join(publicDirectory, 'status'), 'static file');
+      await writeFile(join(publicDirectory, 'index.html'), 'static index');
+      const config = makeConfig({ allowStatic: true });
+      const app = makeApp(config, makeService({ config }), {
+        publicDirectory,
+      });
+
+      const status = await app.request('/status');
+      assert.equal(status.status, 200);
+      assert.deepEqual(await status.json(), {
+        hasAccessToken: false,
+        hasRefreshToken: false,
+        expiresAt: 0,
+        hasExpired: true,
+        connections: 0,
+      });
+
+      const index = await app.request('/');
+      assert.equal(await index.text(), 'static index');
+
+      const missing = await app.request('/missing.txt');
+      assert.equal(missing.status, 404);
+    } finally {
+      await rm(publicDirectory, { recursive: true, force: true });
+    }
   });
 
   it('serves status, raw activity, and optional static files', async () => {

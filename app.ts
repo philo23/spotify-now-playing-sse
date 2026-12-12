@@ -19,6 +19,7 @@ export interface CreateAppOptions {
   streamMaxAgeMs?: number;
   streamPingIntervalMs?: number;
   streamMaxPendingWrites?: number;
+  publicDirectory?: string;
 }
 
 const PUBLIC_DIRECTORY = fileURLToPath(new URL('./public', import.meta.url));
@@ -35,13 +36,10 @@ export function createApp({
   streamMaxAgeMs = STREAM_MAX_AGE_MS,
   streamPingIntervalMs = STREAM_PING_INTERVAL_MS,
   streamMaxPendingWrites = STREAM_MAX_PENDING_WRITES,
+  publicDirectory = PUBLIC_DIRECTORY,
 }: CreateAppOptions) {
   const app = new Hono<{ Bindings: HttpBindings }>();
   let lastStreamConnectionId = 0;
-
-  if (config.allowStatic) {
-    app.use('*', serveStatic({ root: PUBLIC_DIRECTORY }));
-  }
 
   app.get('/setup', (context) => {
     const secret = context.req.query('secret');
@@ -224,6 +222,12 @@ export function createApp({
       }
     });
   });
+
+  // Registered last so only requests no route handled reach it: it checks
+  // the filesystem synchronously for every request it sees.
+  if (config.allowStatic) {
+    app.use('*', serveStatic({ root: publicDirectory }));
+  }
 
   return app;
 }
