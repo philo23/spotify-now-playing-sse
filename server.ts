@@ -33,7 +33,7 @@ const app = createApp({
 
 service.start();
 
-serve(
+const server = serve(
   {
     fetch: app.fetch,
     port: config.port,
@@ -53,3 +53,35 @@ serve(
     }
   },
 );
+
+const SHUTDOWN_TIMEOUT_MS = 5_000;
+let isShuttingDown = false;
+
+// Node ignores SIGTERM when it runs as PID 1 in a container unless it handles
+// the signal itself, so without this every stop waits out the grace period
+// and ends in a SIGKILL.
+function shutdown(signal: NodeJS.Signals): void {
+  if (isShuttingDown) {
+    return;
+  }
+
+  isShuttingDown = true;
+  console.log(`Received ${signal}, shutting down`);
+
+  service.stop();
+  server.close(() => process.exit(0));
+
+  // Activity streams never end on their own, so close() would wait for
+  // them indefinitely. Dropping them makes clients reconnect elsewhere.
+  if ('closeAllConnections' in server) {
+    server.closeAllConnections();
+  }
+
+  setTimeout(() => {
+    console.error('Timed out waiting for connections to close');
+    process.exit(1);
+  }, SHUTDOWN_TIMEOUT_MS).unref();
+}
+
+process.once('SIGTERM', shutdown);
+process.once('SIGINT', shutdown);
