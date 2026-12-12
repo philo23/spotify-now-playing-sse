@@ -4,7 +4,10 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import { Hono } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { streamSSE } from 'hono/streaming';
-import type { SpotifyActivityService } from './activity-service.ts';
+import type {
+  ActivityEvent,
+  SpotifyActivityService,
+} from './activity-service.ts';
 import type { ClientIpResolver } from './client-ip.ts';
 import { STATE_COOKIE_NAME, type AppConfig } from './config.ts';
 import { authoriseUrl } from './spotify.ts';
@@ -15,11 +18,15 @@ export interface CreateAppOptions {
   clientIpResolver: ClientIpResolver;
   streamMaxAgeMs?: number;
   streamPingIntervalMs?: number;
+  streamMaxPendingWrites?: number;
 }
 
 const PUBLIC_DIRECTORY = fileURLToPath(new URL('./public', import.meta.url));
 const STREAM_MAX_AGE_MS = 15 * 60 * 1000;
 const STREAM_PING_INTERVAL_MS = 30 * 1000;
+// Writes only stay pending once the socket and kernel buffers are full, so a
+// backlog this deep means the client has stopped reading.
+const STREAM_MAX_PENDING_WRITES = 25;
 
 export function createApp({
   config,
@@ -27,6 +34,7 @@ export function createApp({
   clientIpResolver,
   streamMaxAgeMs = STREAM_MAX_AGE_MS,
   streamPingIntervalMs = STREAM_PING_INTERVAL_MS,
+  streamMaxPendingWrites = STREAM_MAX_PENDING_WRITES,
 }: CreateAppOptions) {
   const app = new Hono<{ Bindings: HttpBindings }>();
   let lastStreamConnectionId = 0;
@@ -153,9 +161,43 @@ export function createApp({
 
       stream.onAbort(closeStream);
 
-      // Refreshes a stale cache first, so the snapshot is always complete.
+      let pendingWrites = 0;
+
+      // A graceful close waits for queued writes to be read, which a stalled
+      // client never does, so tear the connection down instead.
+      const destroyStream = () => {
+        context.env?.outgoing?.destroy();
+        stream.abort();
+        closeStream();
+      };
+
+      // Queues the write without waiting for the client, so one slow reader
+      // can't hold up anyone else. Writes are queued in call order.
+      const send = (chunk: string) => {
+        if (stream.aborted) {
+          return;
+        }
+
+        if (pendingWrites >= streamMaxPendingWrites) {
+          console.log(
+            'Activity stream not keeping up, closing',
+            streamConnectionId,
+          );
+          destroyStream();
+          return;
+        }
+
+        pendingWrites += 1;
+        // StreamingApi.write never rejects; it swallows write errors.
+        void stream.write(chunk).then(() => {
+          pendingWrites -= 1;
+        });
+      };
+
+      // Refreshes a stale cache first and sends the snapshot before any
+      // later changes.
       const subscription = await service.subscribe((event) =>
-        stream.writeSSE(event),
+        send(formatSSE(event)),
       );
 
       const maxAgeTimeout = setTimeout(() => {
@@ -164,19 +206,19 @@ export function createApp({
       }, streamMaxAgeMs);
 
       const pingTimer = setInterval(() => {
-        void stream.write(': \n\n').catch(closeStream);
+        send(': \n\n');
       }, streamPingIntervalMs);
 
       try {
-        for (const event of subscription.initialEvents) {
-          await stream.writeSSE(event);
-        }
-
         await streamClosed;
       } finally {
         clearTimeout(maxAgeTimeout);
         clearInterval(pingTimer);
         subscription.unsubscribe();
+
+        if (pendingWrites > 0) {
+          destroyStream();
+        }
 
         console.log('Activity stream closed for', streamConnectionId);
       }
@@ -184,4 +226,10 @@ export function createApp({
   });
 
   return app;
+}
+
+// Event names are fixed and data is JSON, which never contains raw newlines,
+// so the message needs no escaping or line splitting.
+function formatSSE({ event, data }: ActivityEvent): string {
+  return `event: ${event}\ndata: ${data}\n\n`;
 }

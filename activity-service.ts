@@ -1,7 +1,11 @@
 import { randomBytes } from 'node:crypto';
 import type { AppConfig } from './config.ts';
 import type { StoredSettings } from './settings.ts';
-import type { AccessTokenResponse, RefreshTokenResponse } from './spotify.ts';
+import {
+  SpotifyApiError,
+  type AccessTokenResponse,
+  type RefreshTokenResponse,
+} from './spotify.ts';
 
 export interface Artist {
   id: string;
@@ -65,10 +69,13 @@ export interface SpotifyClient {
   currentlyPlaying(options: { accessToken: string }): Promise<unknown>;
 }
 
-export type ActivitySubscriber = (event: ActivityEvent) => Promise<void> | void;
+/**
+ * Called synchronously and never awaited, so a slow subscriber can't hold up
+ * polling or other subscribers. It must buffer or drop events itself.
+ */
+export type ActivitySubscriber = (event: ActivityEvent) => void;
 
 export interface ActivitySubscription {
-  initialEvents: ActivityEvent[];
   unsubscribe(): void;
 }
 
@@ -89,6 +96,13 @@ export interface SpotifyActivityServiceOptions {
 
 const ACTIVITY_CACHE_MAX_AGE_MS = 5_000;
 const ACTIVITY_POLL_INTERVAL_MS = 1_000;
+// How long to keep showing the last known activity while Spotify requests
+// fail, before treating it as gone.
+const ACTIVITY_ERROR_GRACE_MS = 30_000;
+const MAX_FAILURE_BACKOFF_MS = 60_000;
+// Refresh the access token this long before it expires, so requests don't
+// race its expiry.
+const TOKEN_EXPIRY_MARGIN_MS = 60_000;
 const CONNECTION_LOG_INTERVAL_MS = 60_000;
 
 export class SpotifyActivityService {
@@ -106,9 +120,14 @@ export class SpotifyActivityService {
   private currentActivity: Activity | null = null;
   private lastActivityRefreshAt = 0;
   private activityCheck: Promise<void> | undefined;
+  private consecutiveFailures = 0;
+  private retryNotBefore = 0;
   private readonly subscribers = new Set<ActivitySubscriber>();
 
   private isRunning = false;
+  // True from scheduling a poll until the loop sees nobody is subscribed,
+  // including while a poll's check is in flight.
+  private isPolling = false;
   private pollTimeout: ReturnType<typeof setTimeout> | undefined;
   private connectionLogInterval: ReturnType<typeof setInterval> | undefined;
 
@@ -166,10 +185,10 @@ export class SpotifyActivityService {
   }
 
   /**
-   * Registers a subscriber and returns a full snapshot of the current
-   * activity for it. If the cache is stale (e.g. nobody was connected, so
-   * polling was idle) it is refreshed first, so the snapshot is never built
-   * from outdated data and never omitted just because nothing has changed.
+   * Registers a subscriber, first passing it a full snapshot of the current
+   * activity. If the cache is stale (e.g. nobody was connected, so polling
+   * was idle) it is refreshed first, so the snapshot is never built from
+   * outdated data and never omitted just because nothing has changed.
    */
   async subscribe(
     subscriber: ActivitySubscriber,
@@ -184,18 +203,20 @@ export class SpotifyActivityService {
       }
     }
 
-    // Build the snapshot and register synchronously, so no broadcast can
-    // fall between the two.
-    const initialEvents = this.currentActivity
-      ? allActivityEvents(this.currentActivity)
-      : [];
+    // Send the snapshot and register synchronously, so no broadcast can
+    // fall between the two or arrive ahead of the snapshot.
+    if (this.currentActivity) {
+      for (const event of allActivityEvents(this.currentActivity)) {
+        subscriber(event);
+      }
+    }
 
     this.subscribers.add(subscriber);
+    this.ensurePolling();
 
     return {
-      initialEvents,
       unsubscribe: () => {
-        this.subscribers.delete(subscriber);
+        this.removeSubscriber(subscriber);
       },
     };
   }
@@ -211,36 +232,77 @@ export class SpotifyActivityService {
   }
 
   private async runActivityCheck(force: boolean): Promise<void> {
-    try {
-      this.accessToken = await this.getAccessToken();
-    } catch (error) {
-      this.logger.log('Failed to fetch access token', error);
-    }
-
-    if (!this.accessToken) {
-      return;
-    }
-
     if (!force && this.subscribers.size === 0) {
       return;
     }
 
-    const previousActivity = this.currentActivity;
-
-    try {
-      const data = await this.spotify.currentlyPlaying({
-        accessToken: this.accessToken,
-      });
-      this.currentActivity = formatActivity(data, this.config);
-      this.lastActivityRefreshAt = this.now();
-    } catch (error) {
-      this.logger.error('Failed to fetch currently playing track', error);
-      this.currentActivity = null;
+    // Still backing off after a failure, or Spotify asked us to wait.
+    if (this.now() < this.retryNotBefore) {
+      return;
     }
 
-    await this.broadcast(
-      changedActivityEvents(previousActivity, this.currentActivity),
+    let accessToken: string;
+
+    try {
+      accessToken = await this.getAccessToken();
+    } catch (error) {
+      this.logger.error('Failed to refresh access token', error);
+      this.recordFailure(error);
+      return;
+    }
+
+    if (!accessToken) {
+      return;
+    }
+
+    let data: unknown;
+
+    try {
+      data = await this.spotify.currentlyPlaying({ accessToken });
+    } catch (error) {
+      this.logger.error('Failed to fetch currently playing track', error);
+
+      if (error instanceof SpotifyApiError && error.status === 401) {
+        // The token was rejected before it expired; get a new one next time.
+        this.expiresAt = 0;
+      }
+
+      this.recordFailure(error);
+      return;
+    }
+
+    this.consecutiveFailures = 0;
+    this.retryNotBefore = 0;
+    this.lastActivityRefreshAt = this.now();
+    this.setActivity(formatActivity(data, this.config));
+  }
+
+  private recordFailure(error: unknown): void {
+    this.consecutiveFailures += 1;
+
+    const backoffMs = Math.min(
+      MAX_FAILURE_BACKOFF_MS,
+      ACTIVITY_POLL_INTERVAL_MS * 2 ** (this.consecutiveFailures - 1),
     );
+    const retryAfterMs =
+      error instanceof SpotifyApiError ? (error.retryAfterMs ?? 0) : 0;
+    this.retryNotBefore = this.now() + Math.max(backoffMs, retryAfterMs);
+
+    // Ride out brief outages on the last known activity rather than
+    // flickering every client to "nothing playing", but don't keep showing
+    // it once it's too old to trust.
+    if (
+      this.currentActivity &&
+      this.now() - this.lastActivityRefreshAt > ACTIVITY_ERROR_GRACE_MS
+    ) {
+      this.setActivity(null);
+    }
+  }
+
+  private setActivity(activity: Activity | null): void {
+    const previousActivity = this.currentActivity;
+    this.currentActivity = activity;
+    this.broadcast(changedActivityEvents(previousActivity, activity));
   }
 
   start(): void {
@@ -249,19 +311,7 @@ export class SpotifyActivityService {
     }
 
     this.isRunning = true;
-
-    const poll = async () => {
-      await this.checkActivity();
-
-      if (this.isRunning) {
-        this.pollTimeout = setTimeout(
-          () => void poll(),
-          ACTIVITY_POLL_INTERVAL_MS,
-        );
-      }
-    };
-
-    void poll();
+    this.ensurePolling();
 
     this.connectionLogInterval = setInterval(() => {
       if (this.subscribers.size > 0) {
@@ -275,15 +325,54 @@ export class SpotifyActivityService {
 
   stop(): void {
     this.isRunning = false;
-
-    if (this.pollTimeout) {
-      clearTimeout(this.pollTimeout);
-      this.pollTimeout = undefined;
-    }
+    this.cancelScheduledPoll();
 
     if (this.connectionLogInterval) {
       clearInterval(this.connectionLogInterval);
       this.connectionLogInterval = undefined;
+    }
+  }
+
+  /**
+   * Polls only while someone is subscribed. A new subscriber refreshes a
+   * stale cache itself, so nothing is lost by idling.
+   */
+  private ensurePolling(): void {
+    if (!this.isRunning || this.isPolling || this.subscribers.size === 0) {
+      return;
+    }
+
+    this.isPolling = true;
+    this.schedulePoll();
+  }
+
+  private schedulePoll(): void {
+    this.pollTimeout = setTimeout(async () => {
+      this.pollTimeout = undefined;
+      await this.checkActivity();
+
+      if (this.isRunning && this.subscribers.size > 0) {
+        this.schedulePoll();
+      } else {
+        this.isPolling = false;
+      }
+    }, ACTIVITY_POLL_INTERVAL_MS);
+  }
+
+  private cancelScheduledPoll(): void {
+    // A poll whose check is already in flight stops itself when it finishes.
+    if (this.pollTimeout) {
+      clearTimeout(this.pollTimeout);
+      this.pollTimeout = undefined;
+      this.isPolling = false;
+    }
+  }
+
+  private removeSubscriber(subscriber: ActivitySubscriber): void {
+    this.subscribers.delete(subscriber);
+
+    if (this.subscribers.size === 0) {
+      this.cancelScheduledPoll();
     }
   }
 
@@ -295,7 +384,7 @@ export class SpotifyActivityService {
   }
 
   private async getAccessToken(): Promise<string> {
-    if (this.now() < this.expiresAt) {
+    if (this.now() < this.expiresAt - TOKEN_EXPIRY_MARGIN_MS) {
       return this.accessToken;
     }
 
@@ -320,22 +409,21 @@ export class SpotifyActivityService {
     return this.accessToken;
   }
 
-  private async broadcast(events: ActivityEvent[]): Promise<void> {
-    if (events.length === 0 || this.subscribers.size === 0) {
+  private broadcast(events: ActivityEvent[]): void {
+    if (events.length === 0) {
       return;
     }
 
-    await Promise.all(
-      [...this.subscribers].map(async (subscriber) => {
-        try {
-          for (const event of events) {
-            await subscriber(event);
-          }
-        } catch {
-          this.subscribers.delete(subscriber);
+    for (const subscriber of [...this.subscribers]) {
+      try {
+        for (const event of events) {
+          subscriber(event);
         }
-      }),
-    );
+      } catch (error) {
+        this.logger.error('Dropping activity subscriber that threw', error);
+        this.removeSubscriber(subscriber);
+      }
+    }
   }
 }
 
@@ -404,6 +492,12 @@ function formatActivity(data: unknown, config: AppConfig): Activity | null {
   }
 
   const playback = data as any;
+
+  // Ads, and podcast episodes (which this request doesn't ask for), come
+  // back without an item.
+  if (!playback.item) {
+    return null;
+  }
 
   if (!config.exposePausedPlayback && !playback.is_playing) {
     return null;

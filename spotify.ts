@@ -20,6 +20,39 @@ export function authoriseUrl({
   return url.toString();
 }
 
+export class SpotifyApiError extends Error {
+  readonly status: number;
+  /** From the Retry-After header, sent with 429 responses. */
+  readonly retryAfterMs: number | undefined;
+
+  constructor(message: string, status: number, retryAfterMs?: number) {
+    super(message);
+    this.name = 'SpotifyApiError';
+    this.status = status;
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+async function apiError(
+  message: string,
+  res: Response,
+): Promise<SpotifyApiError> {
+  return new SpotifyApiError(
+    `${message} status=${res.status} ${await res.text()}`,
+    res.status,
+    parseRetryAfter(res.headers.get('Retry-After')),
+  );
+}
+
+function parseRetryAfter(value: string | null): number | undefined {
+  if (!value) {
+    return undefined;
+  }
+
+  const seconds = Number(value);
+  return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : undefined;
+}
+
 export interface AccessTokenResponse {
   access_token: string;
   expires_in: number;
@@ -56,9 +89,7 @@ export async function fetchAccessToken({
   });
 
   if (res.status != 200) {
-    throw new Error(
-      `Failed to generate OAuth token status=${res.status} ${await res.text()}`,
-    );
+    throw await apiError('Failed to generate OAuth token', res);
   }
 
   return (await res.json()) as AccessTokenResponse;
@@ -86,9 +117,7 @@ export async function fetchRefreshToken({
   });
 
   if (res.status != 200) {
-    throw new Error(
-      `Failed to refresh OAuth token status=${res.status} ${await res.text()}`,
-    );
+    throw await apiError('Failed to refresh OAuth token', res);
   }
 
   return (await res.json()) as RefreshTokenResponse;
@@ -111,9 +140,7 @@ export async function currentlyPlaying({
     return null;
   }
 
-  throw new Error(
-    `Failed to fetch currently playing track data ${res.status} ${await res.text()}`,
-  );
+  throw await apiError('Failed to fetch currently playing track data', res);
 }
 
 function basicAuth(username: string, password: string) {

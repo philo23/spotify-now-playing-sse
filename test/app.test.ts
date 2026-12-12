@@ -108,6 +108,7 @@ function makeApp(
   streamOptions: {
     streamMaxAgeMs?: number;
     streamPingIntervalMs?: number;
+    streamMaxPendingWrites?: number;
   } = {},
 ) {
   return createApp({
@@ -327,7 +328,7 @@ describe('Hono app', () => {
         async fetchRefreshToken() {
           return {
             access_token: 'access-token',
-            expires_in: 60,
+            expires_in: 3_600,
           };
         },
         async currentlyPlaying() {
@@ -429,7 +430,7 @@ describe('Hono app', () => {
         async fetchRefreshToken() {
           return {
             access_token: 'access-token',
-            expires_in: 60,
+            expires_in: 3_600,
           };
         },
         async currentlyPlaying() {
@@ -516,7 +517,7 @@ describe('Hono app', () => {
         async fetchAccessToken() {
           return {
             access_token: 'access-token',
-            expires_in: 60,
+            expires_in: 3_600,
             refresh_token: 'refresh-token',
           };
         },
@@ -583,6 +584,52 @@ describe('Hono app', () => {
     }
 
     await waitFor(() => service.getStatus().connections === 0);
+  });
+
+  it('drops a client that stops reading without holding up others', async () => {
+    const config = makeConfig();
+    let progress = 12_000;
+    const service = makeService({
+      config,
+      refreshToken: 'refresh-token',
+      spotify: {
+        async fetchRefreshToken() {
+          return {
+            access_token: 'access-token',
+            expires_in: 3_600,
+          };
+        },
+        async currentlyPlaying() {
+          return makePlayback({ progress });
+        },
+      },
+    });
+    const app = makeApp(config, service, { streamMaxPendingWrites: 5 });
+    const request = () =>
+      app.request('/activity', {
+        headers: { Accept: 'text/event-stream' },
+      });
+
+    // Never read from.
+    const stalled = await request();
+    const healthy = await request();
+    const reader = assertNonNull(healthy.body).getReader();
+    await waitFor(() => service.getStatus().connections === 2);
+
+    try {
+      for (let i = 1; i <= 10; i += 1) {
+        progress = 12_000 + i * 1_000;
+        // Each check completes even though the stalled client isn't reading.
+        await service.checkActivity();
+        await readStreamUntil(reader, `data: ${progress}\n\n`);
+      }
+
+      await waitFor(() => service.getStatus().connections === 1);
+      assert.notEqual(stalled.body, null);
+    } finally {
+      await reader.cancel();
+      await waitFor(() => service.getStatus().connections === 0);
+    }
   });
 });
 
