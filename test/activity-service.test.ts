@@ -232,6 +232,68 @@ describe('SpotifyActivityService', () => {
     assert.equal(service.getStatus().hasAccessToken, true);
   });
 
+  it('writes the refresh token only when it changes', async () => {
+    let now = 10_000;
+    let nextRefreshToken: string | undefined;
+    let failNextWrite = false;
+    const storedRefreshTokens: string[] = [];
+
+    const service = new SpotifyActivityService({
+      config: makeConfig(),
+      initialSettings: { refreshToken: 'refresh-token-1' },
+      now: () => now,
+      logger: recordingLogger().logger,
+      spotify: unusedSpotifyClient({
+        async fetchRefreshToken() {
+          return {
+            access_token: 'access-token',
+            expires_in: 3_600,
+            refresh_token: nextRefreshToken,
+          };
+        },
+        async currentlyPlaying() {
+          return makePlayback();
+        },
+      }),
+      async storeSettings(settings) {
+        if (failNextWrite) {
+          failNextWrite = false;
+          throw new Error('Disk full');
+        }
+
+        storedRefreshTokens.push(settings.refreshToken);
+      },
+    });
+
+    // Each step lets the access token expire, so every check refreshes it.
+    const refresh = async () => {
+      now += 3_600_000;
+      await service.checkActivity(true);
+    };
+
+    // Not rotated: omitted, then returned unchanged.
+    await refresh();
+    nextRefreshToken = 'refresh-token-1';
+    await refresh();
+    assert.deepEqual(storedRefreshTokens, []);
+
+    nextRefreshToken = 'refresh-token-2';
+    await refresh();
+    await refresh();
+    assert.deepEqual(storedRefreshTokens, ['refresh-token-2']);
+
+    // A failed write is retried even though the next refresh doesn't rotate.
+    nextRefreshToken = 'refresh-token-3';
+    failNextWrite = true;
+    await refresh();
+    nextRefreshToken = undefined;
+    await refresh();
+    assert.deepEqual(storedRefreshTokens, [
+      'refresh-token-2',
+      'refresh-token-3',
+    ]);
+  });
+
   it('broadcasts changed events in order and emits null transitions', async () => {
     let playback: unknown = makePlayback();
     const events: ActivityEvent[] = [];

@@ -117,6 +117,8 @@ export class SpotifyActivityService {
   private accessToken = '';
   private expiresAt = 0;
   private refreshToken: string;
+  // The refresh token last written to the settings file.
+  private storedRefreshToken: string;
   private currentActivity: Activity | null = null;
   private lastActivityRefreshAt = 0;
   private activityCheck: Promise<void> | undefined;
@@ -140,6 +142,7 @@ export class SpotifyActivityService {
       options.generateSecret ?? (() => randomBytes(32).toString('hex'));
     this.logger = options.logger ?? console;
     this.refreshToken = options.initialSettings.refreshToken;
+    this.storedRefreshToken = this.refreshToken;
     this.setupSecret =
       this.refreshToken.length > 0 ? null : this.generateSecret();
   }
@@ -179,9 +182,7 @@ export class SpotifyActivityService {
     this.expiresAt = this.now() + result.expires_in * 1000;
     this.refreshToken = result.refresh_token;
 
-    await this.storeSettings({
-      refreshToken: this.refreshToken,
-    });
+    await this.persistRefreshToken();
   }
 
   /**
@@ -402,11 +403,24 @@ export class SpotifyActivityService {
     this.expiresAt = this.now() + result.expires_in * 1000;
     this.refreshToken = result.refresh_token ?? this.refreshToken;
 
-    await this.storeSettings({
-      refreshToken: this.refreshToken,
-    });
+    await this.persistRefreshToken();
 
     return this.accessToken;
+  }
+
+  /**
+   * Writes the refresh token only when it differs from the stored one.
+   * Spotify usually keeps the same token on refresh, so most refreshes need
+   * no write.
+   */
+  private async persistRefreshToken(): Promise<void> {
+    if (this.refreshToken === this.storedRefreshToken) {
+      return;
+    }
+
+    const refreshToken = this.refreshToken;
+    await this.storeSettings({ refreshToken });
+    this.storedRefreshToken = refreshToken;
   }
 
   private broadcast(events: ActivityEvent[]): void {
