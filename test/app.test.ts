@@ -119,6 +119,10 @@ function makeApp(
     config,
     service,
     clientIpResolver: () => '127.0.0.1',
+    logger: {
+      log() {},
+      error() {},
+    },
     ...streamOptions,
   });
 }

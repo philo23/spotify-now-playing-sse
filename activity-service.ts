@@ -79,7 +79,7 @@ export interface ActivitySubscription {
   unsubscribe(): void;
 }
 
-interface ServiceLogger {
+export interface ServiceLogger {
   log(...values: unknown[]): void;
   error(...values: unknown[]): void;
 }

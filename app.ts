@@ -6,6 +6,7 @@ import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { streamSSE } from 'hono/streaming';
 import type {
   ActivityEvent,
+  ServiceLogger,
   SpotifyActivityService,
 } from './activity-service.ts';
 import type { ClientIpResolver } from './client-ip.ts';
@@ -20,6 +21,7 @@ export interface CreateAppOptions {
   streamPingIntervalMs?: number;
   streamMaxPendingWrites?: number;
   publicDirectory?: string;
+  logger?: ServiceLogger;
 }
 
 const PUBLIC_DIRECTORY = fileURLToPath(new URL('./public', import.meta.url));
@@ -37,6 +39,7 @@ export function createApp({
   streamPingIntervalMs = STREAM_PING_INTERVAL_MS,
   streamMaxPendingWrites = STREAM_MAX_PENDING_WRITES,
   publicDirectory = PUBLIC_DIRECTORY,
+  logger = console,
 }: CreateAppOptions) {
   const app = new Hono<{ Bindings: HttpBindings }>();
   let lastStreamConnectionId = 0;
@@ -137,7 +140,7 @@ export function createApp({
       ? clientIpResolver(incomingRequest)
       : undefined;
 
-    console.log(
+    logger.log(
       'Activity stream started for',
       streamConnectionId,
       'from',
@@ -181,7 +184,7 @@ export function createApp({
         }
 
         if (pendingWrites >= streamMaxPendingWrites) {
-          console.log(
+          logger.log(
             'Activity stream not keeping up, closing',
             streamConnectionId,
           );
@@ -205,12 +208,12 @@ export function createApp({
 
       // The client left while a stale cache was being refreshed.
       if (stream.aborted) {
-        console.log('Activity stream closed for', streamConnectionId);
+        logger.log('Activity stream closed for', streamConnectionId);
         return;
       }
 
       const maxAgeTimeout = setTimeout(() => {
-        console.log('Activity stream timeout for', streamConnectionId);
+        logger.log('Activity stream timeout for', streamConnectionId);
         closeStream();
       }, streamMaxAgeMs);
 
@@ -229,7 +232,7 @@ export function createApp({
           destroyStream();
         }
 
-        console.log('Activity stream closed for', streamConnectionId);
+        logger.log('Activity stream closed for', streamConnectionId);
       }
     });
   });
