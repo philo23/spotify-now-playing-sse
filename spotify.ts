@@ -134,12 +134,15 @@ export async function currentlyPlaying({
 }: {
   accessToken: string;
 }): Promise<any> {
-  const res = await fetch('https://api.spotify.com/v1/me/player?market=GB', {
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
+  const res = await fetch(
+    'https://api.spotify.com/v1/me/player/currently-playing?market=GB',
+    {
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
     },
-  });
+  );
 
   if (res.status == 200) {
     return await res.json();
