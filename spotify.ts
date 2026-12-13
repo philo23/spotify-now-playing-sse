@@ -20,6 +20,10 @@ export function authoriseUrl({
   return url.toString();
 }
 
+// Bounds each request, including reading its body, so a stalled connection
+// can't hold up polling until the platform's much longer default timeout.
+const REQUEST_TIMEOUT_MS = 10_000;
+
 export class SpotifyApiError extends Error {
   readonly status: number;
   /** From the Retry-After header, sent with 429 responses. */
@@ -78,6 +82,7 @@ export async function fetchAccessToken({
 }): Promise<AccessTokenResponse> {
   const res = await fetch('https://accounts.spotify.com/api/token', {
     method: 'POST',
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     headers: {
       Authorization: basicAuth(clientId, clientSecret),
     },
@@ -106,6 +111,7 @@ export async function fetchRefreshToken({
 }): Promise<RefreshTokenResponse> {
   const res = await fetch('https://accounts.spotify.com/api/token', {
     method: 'POST',
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     headers: {
       Authorization: basicAuth(clientId, clientSecret),
     },
@@ -129,6 +135,7 @@ export async function currentlyPlaying({
   accessToken: string;
 }): Promise<any> {
   const res = await fetch('https://api.spotify.com/v1/me/player?market=GB', {
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     headers: {
       Authorization: `Bearer ${accessToken}`,
     },
