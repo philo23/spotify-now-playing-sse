@@ -169,6 +169,14 @@ export class SpotifyActivityService {
     return this.currentActivity;
   }
 
+  /**
+   * The activity being sent to subscribers. Without any, polling stops and
+   * the cache goes stale, so there's nothing current to report.
+   */
+  getStreamedActivity(): Activity | null {
+    return this.subscribers.size > 0 ? this.currentActivity : null;
+  }
+
   async completeAuthorisation(code: string): Promise<void> {
     const result = await this.spotify.fetchAccessToken({
       clientId: this.config.spotifyClientId,

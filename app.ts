@@ -100,7 +100,7 @@ export function createApp({
 
   app.get('/status', (context) => context.json(service.getStatus()));
 
-  app.get('/raw', (context) => context.json(service.getCurrentActivity()));
+  app.get('/raw', (context) => context.json(service.getStreamedActivity()));
 
   app.get('/activity', (context) => {
     const accept = context.req.header('Accept');

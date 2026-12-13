@@ -374,6 +374,12 @@ describe('Hono app', () => {
     await service.checkActivity(true);
 
     const app = makeApp(config, service);
+
+    // Nothing is streaming, so the cache isn't being kept up to date.
+    const idleRaw = await app.request('/raw');
+    assert.equal(await idleRaw.json(), null);
+
+    const subscription = await service.subscribe(() => {});
     const raw = await app.request('/raw');
     const activity = (await raw.json()) as {
       track: { id: string };
@@ -381,6 +387,10 @@ describe('Hono app', () => {
     };
     assert.equal(activity.track.id, 'track-1');
     assert.equal(activity.progress_ms, 12_000);
+
+    subscription.unsubscribe();
+    const closedRaw = await app.request('/raw');
+    assert.equal(await closedRaw.json(), null);
 
     const noStatic = await app.request('/');
     assert.equal(noStatic.status, 404);
