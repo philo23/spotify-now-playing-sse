@@ -603,6 +603,52 @@ describe('Hono app', () => {
     }
   });
 
+  it('does not subscribe a client that leaves during a stale refresh', async () => {
+    const config = makeConfig();
+    let resolvePlayback!: (value: unknown) => void;
+    let playbackRequested = false;
+    const service = makeService({
+      config,
+      refreshToken: 'refresh-token',
+      spotify: {
+        async fetchRefreshToken() {
+          return {
+            access_token: 'access-token',
+            expires_in: 3_600,
+          };
+        },
+        currentlyPlaying() {
+          playbackRequested = true;
+          return new Promise((resolve) => {
+            resolvePlayback = resolve;
+          });
+        },
+      },
+    });
+
+    let eventsReceived = 0;
+    const subscribe = service.subscribe.bind(service);
+    service.subscribe = (subscriber, options) =>
+      subscribe((event) => {
+        eventsReceived += 1;
+        subscriber(event);
+      }, options);
+
+    const response = await makeApp(config, service).request('/activity', {
+      headers: { Accept: 'text/event-stream' },
+    });
+    const reader = assertNonNull(response.body).getReader();
+
+    await waitFor(() => playbackRequested);
+    await reader.cancel();
+    resolvePlayback(makePlayback());
+    await service.checkActivity(true);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    assert.equal(eventsReceived, 0);
+    assert.equal(service.getStatus().connections, 0);
+  });
+
   it('writes comment pings and closes streams at maximum age', async () => {
     const config = makeConfig();
     const service = makeService({

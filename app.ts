@@ -157,7 +157,11 @@ export function createApp({
         };
       });
 
-      stream.onAbort(closeStream);
+      const abortController = new AbortController();
+      stream.onAbort(() => {
+        abortController.abort();
+        closeStream();
+      });
 
       let pendingWrites = 0;
 
@@ -194,9 +198,16 @@ export function createApp({
 
       // Refreshes a stale cache first and sends the snapshot before any
       // later changes.
-      const subscription = await service.subscribe((event) =>
-        send(formatSSE(event)),
+      const subscription = await service.subscribe(
+        (event) => send(formatSSE(event)),
+        { signal: abortController.signal },
       );
+
+      // The client left while a stale cache was being refreshed.
+      if (stream.aborted) {
+        console.log('Activity stream closed for', streamConnectionId);
+        return;
+      }
 
       const maxAgeTimeout = setTimeout(() => {
         console.log('Activity stream timeout for', streamConnectionId);

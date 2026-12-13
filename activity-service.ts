@@ -198,9 +198,13 @@ export class SpotifyActivityService {
    * activity. If the cache is stale (e.g. nobody was connected, so polling
    * was idle) it is refreshed first, so the snapshot is never built from
    * outdated data and never omitted just because nothing has changed.
+   *
+   * If `signal` aborts during that refresh, the subscriber is never
+   * registered or called.
    */
   async subscribe(
     subscriber: ActivitySubscriber,
+    { signal }: { signal?: AbortSignal } = {},
   ): Promise<ActivitySubscription> {
     if (this.isActivityCacheStale()) {
       await this.checkActivity(true);
@@ -210,6 +214,10 @@ export class SpotifyActivityService {
       if (this.isActivityCacheStale()) {
         await this.checkActivity(true);
       }
+    }
+
+    if (signal?.aborted) {
+      return { unsubscribe() {} };
     }
 
     // Send the snapshot and register synchronously, so no broadcast can

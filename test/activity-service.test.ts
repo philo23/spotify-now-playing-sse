@@ -386,6 +386,43 @@ describe('SpotifyActivityService', () => {
     subscription.unsubscribe();
   });
 
+  it('does not register a subscriber that aborts during the refresh', async () => {
+    let resolvePlayback!: (value: unknown) => void;
+    const events: ActivityEvent[] = [];
+
+    const service = new SpotifyActivityService({
+      config: makeConfig(),
+      initialSettings: { refreshToken: 'refresh-token' },
+      now: () => 10_000,
+      spotify: refreshingSpotifyClient({
+        currentlyPlaying() {
+          return new Promise((resolve) => {
+            resolvePlayback = resolve;
+          });
+        },
+      }),
+      async storeSettings() {},
+    });
+
+    const abortController = new AbortController();
+    const subscribing = service.subscribe(
+      (event) => {
+        events.push(event);
+      },
+      { signal: abortController.signal },
+    );
+
+    await flushPromises();
+    abortController.abort();
+    resolvePlayback(makePlayback());
+    const subscription = await subscribing;
+
+    assert.deepEqual(events, []);
+    assert.equal(service.getStatus().connections, 0);
+    assert.notEqual(service.getCurrentActivity(), null);
+    subscription.unsubscribe();
+  });
+
   it('filters paused and explicit playback according to config', async () => {
     for (const testCase of [
       {
