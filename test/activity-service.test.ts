@@ -803,6 +803,61 @@ describe('SpotifyActivityService', () => {
     service.stop();
   });
 
+  it('polls less often while nothing is playing', async (context) => {
+    context.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    let now = 10_000;
+    let playbackRequests = 0;
+    let playback: unknown = null;
+
+    const service = new SpotifyActivityService({
+      config: makeConfig({ exposePausedPlayback: true }),
+      initialSettings: { refreshToken: 'refresh-token' },
+      now: () => now,
+      spotify: refreshingSpotifyClient({
+        async currentlyPlaying() {
+          playbackRequests += 1;
+          return playback;
+        },
+      }),
+      async storeSettings() {},
+    });
+
+    const advance = async (ms: number) => {
+      now += ms;
+      context.mock.timers.tick(ms);
+      await flushPromises();
+    };
+
+    service.start();
+    const subscription = await service.subscribe(() => {});
+    assert.equal(playbackRequests, 1);
+
+    // Nothing playing.
+    await advance(1_000);
+    assert.equal(playbackRequests, 1);
+    await advance(2_000);
+    assert.equal(playbackRequests, 2);
+
+    // Playback starts, and is seen at the next idle poll.
+    playback = makePlayback();
+    await advance(3_000);
+    assert.equal(playbackRequests, 3);
+    await advance(1_000);
+    assert.equal(playbackRequests, 4);
+
+    // Paused playback doesn't move either.
+    playback = makePlayback({ isPlaying: false });
+    await advance(1_000);
+    assert.equal(playbackRequests, 5);
+    await advance(1_000);
+    assert.equal(playbackRequests, 5);
+    await advance(2_000);
+    assert.equal(playbackRequests, 6);
+
+    subscription.unsubscribe();
+    service.stop();
+  });
+
   it('does not overlap concurrent activity checks', async () => {
     let resolvePlayback!: (value: unknown) => void;
     const pendingPlayback = new Promise<unknown>((resolve) => {

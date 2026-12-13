@@ -95,10 +95,15 @@ export interface SpotifyActivityServiceOptions {
 }
 
 const ACTIVITY_CACHE_MAX_AGE_MS = 5_000;
-const ACTIVITY_POLL_INTERVAL_MS = 1_000;
+// Progress only moves while something is playing. Otherwise poll less
+// often, but still more often than the cache goes stale, so a client
+// connecting while polling never waits on a refresh of its own.
+const ACTIVITY_PLAYING_POLL_INTERVAL_MS = 1_000;
+const ACTIVITY_IDLE_POLL_INTERVAL_MS = 3_000;
 // How long to keep showing the last known activity while Spotify requests
 // fail, before treating it as gone.
 const ACTIVITY_ERROR_GRACE_MS = 30_000;
+const MIN_FAILURE_BACKOFF_MS = 1_000;
 const MAX_FAILURE_BACKOFF_MS = 60_000;
 // Refresh the access token this long before it expires, so requests don't
 // race its expiry.
@@ -299,7 +304,7 @@ export class SpotifyActivityService {
 
     const backoffMs = Math.min(
       MAX_FAILURE_BACKOFF_MS,
-      ACTIVITY_POLL_INTERVAL_MS * 2 ** (this.consecutiveFailures - 1),
+      MIN_FAILURE_BACKOFF_MS * 2 ** (this.consecutiveFailures - 1),
     );
     const retryAfterMs =
       error instanceof SpotifyApiError ? (error.retryAfterMs ?? 0) : 0;
@@ -373,7 +378,13 @@ export class SpotifyActivityService {
       } else {
         this.isPolling = false;
       }
-    }, ACTIVITY_POLL_INTERVAL_MS);
+    }, this.pollInterval());
+  }
+
+  private pollInterval(): number {
+    return this.currentActivity?.is_playing
+      ? ACTIVITY_PLAYING_POLL_INTERVAL_MS
+      : ACTIVITY_IDLE_POLL_INTERVAL_MS;
   }
 
   private cancelScheduledPoll(): void {
