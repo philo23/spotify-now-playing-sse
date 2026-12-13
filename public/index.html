@@ -39,9 +39,13 @@
       let track = null;
       let progress = null;
 
-      const source = new EventSource('/activity', {
-        withCredentials: true,
-      });
+      function formatTime(ms) {
+        const seconds = Math.floor(ms / 1000) % 60;
+        const minutes = Math.floor(ms / 60000);
+        return `${minutes}:${seconds.toString().padStart(2, '0')}`;
+      }
+
+      const source = new EventSource('/activity');
       source.addEventListener('open', function (event) {
         console.log('Open', event);
       });
@@ -61,29 +65,37 @@
         track = JSON.parse(event.data);
 
         if (track) {
-          album_art.src = track.album.images[0].url;
-          album_art.alt = "Album art for: " + track.album.name;
-          album_art.hidden = false;
+          const image = track.album.images[0];
+          album_art.src = image ? image.url : '';
+          album_art.alt = image ? 'Album art for: ' + track.album.name : '';
+          album_art.hidden = !image;
           track_name.innerText = track.name;
           track_name.href = 'https://open.spotify.com/track/' + track.id;
           album_name.innerText = track.album.name;
           album_name.href = 'https://open.spotify.com/album/' + track.album.id;
 
-          artist_names.innerHTML = '';
+          artist_names.replaceChildren();
           for (const artist of track.artists) {
+            if (artist_names.hasChildNodes()) {
+              artist_names.append(', ');
+            }
+
             const a = document.createElement('a');
             a.innerText = artist.name;
             a.href = 'https://open.spotify.com/artist/' + artist.id;
             a.target = '_blank';
-            artist_names.appendChild(a);
-            artist_names.appendChild(document.createTextNode(', '));
+            artist_names.append(a);
           }
-          artist_names.lastChild.remove();
+
+          duration_time.innerText = formatTime(track.duration_ms);
+          progress_bar.max = track.duration_ms;
 
           details.hidden = false;
         } else {
           album_art.src = '';
           album_art.hidden = true;
+          duration_time.innerText = '-';
+          progress_bar.max = 1;
           details.hidden = true;
         }
       });
@@ -91,21 +103,10 @@
         progress = JSON.parse(event.data);
 
         if (progress !== null && track) {
-          const seconds = Math.floor(progress / 1000) % 60;
-          const minutes = Math.floor(progress / 60000);
-
-          const total = track.duration_ms;
-          const totalSeconds = Math.floor(total / 1000) % 60;
-          const totalMinutes = Math.floor(total / 60000);
-
-          progress_time.innerText = `${minutes}:${seconds.toString().padStart(2, '0')}`;
-          duration_time.innerText = `${totalMinutes}:${totalSeconds.toString().padStart(2, '0')}`;
-          progress_bar.max = track.duration_ms;
+          progress_time.innerText = formatTime(progress);
           progress_bar.value = progress;
         } else {
           progress_time.innerText = '-';
-          duration_time.innerText = '-';
-          progress_bar.max = 1;
           progress_bar.value = 0;
         }
       });
