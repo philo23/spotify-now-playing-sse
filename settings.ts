@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
 export interface StoredSettings {
@@ -25,11 +25,19 @@ export async function storeSettings(
   await mkdir(dirname(filePath), { recursive: true });
 
   const tempPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  await writeFile(tempPath, `${JSON.stringify(settings, null, 2)}\n`, {
-    encoding: 'utf8',
-    mode: 0o600,
-  });
-  await rename(tempPath, filePath);
+
+  try {
+    await writeFile(tempPath, `${JSON.stringify(settings, null, 2)}\n`, {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+    await rename(tempPath, filePath);
+  } catch (error) {
+    // Don't leave a copy of the token behind; the write is retried later
+    // under a new name.
+    await unlink(tempPath).catch(() => {});
+    throw error;
+  }
 }
 
 function parseSettings(contents: string): StoredSettings {
